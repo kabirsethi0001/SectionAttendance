@@ -175,8 +175,11 @@ async function importRoster(file){
  if(!canW())return;if(typeof XLSX==='undefined'){toast('Excel library failed to load');return}
  if(file.name&&!/\.(xlsx|xlsm|xls|csv)$/i.test(file.name)){toast('Please choose an Excel (.xlsx) or CSV file');return}
  let list=[],cols=new Set;
- try{const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}),multi=wb.SheetNames.length>1;
-  wb.SheetNames.forEach(n=>{const rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:'',blankrows:false});if(!rows.length)return;const r=pRoster(rows,multi?n:'Main');list.push(...r.list);r.cols.forEach(c=>cols.add(c))})}
+ toast('Reading the file…');await new Promise(r=>setTimeout(r,30));
+ try{const wb=XLSX.read(await file.arrayBuffer(),{type:'array',sheetRows:5001}),multi=wb.SheetNames.length>1;
+  wb.SheetNames.forEach(n=>{const sh=wb.Sheets[n];let mr=-1,mc=-1;for(const k in sh){if(k.charCodeAt(0)===33)continue;const v=sh[k]&&sh[k].v;if(v===''||v==null)continue;const c=XLSX.utils.decode_cell(k);if(c.r>mr)mr=c.r;if(c.c>mc)mc=c.c}
+   if(mr<0)return;sh['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:mr,c:mc}});
+   const rows=XLSX.utils.sheet_to_json(sh,{header:1,defval:'',blankrows:false});if(!rows.length)return;const r=pRoster(rows,multi?n:'Main');list.push(...r.list);r.cols.forEach(c=>cols.add(c))})}
  catch(e){toast('Could not read that file');return}
  if(!list.length){toast('No students found. The sheet needs a Name, Roll No or Email column.');return}
  if(list.length>3000){toast('That sheet has too many rows (limit 3000)');return}
@@ -184,9 +187,9 @@ async function importRoster(file){
  const title=$('#ntt').value.trim()||(file.name||'Uploaded sheet').replace(/\.[^.]+$/,''),date=$('#ndt').value||today(),time=$('#ntm').value;
  const rid='r'+Date.now()+Math.random().toString(36).slice(2,5),id='s'+Date.now()+Math.random().toString(36).slice(2,5);
  ROSt()[rid]=items;
- if(DB){toast('Uploading '+items.length+' students for everyone…');try{await DB.doc('config/rosters/'+rid).set({name:file.name||'',list:items})}catch(e){delete ROSt()[rid];toast(e&&e.code==='denied'?errMsg(e):'Upload failed ('+((e&&e.message)||'network error')+'). Check your internet and the Firebase rules');return}}
+ const t0=Date.now();if(DB){toast('Saving '+items.length+' students for everyone…');try{await DB.doc('config/rosters/'+rid).set({name:file.name||'',list:items})}catch(e){delete ROSt()[rid];toast(e&&e.code==='denied'?errMsg(e):'Upload failed ('+((e&&e.message)||'network error')+'). Check your internet and the Firebase rules');return}}
  addEv(date,title,time,id,{roster:rid,n:items.length});$('#ntt').value='';$('#ntm').value='';render();
- toast(items.length+' students loaded as “'+title+'”'+(DB?', now visible to everyone':'')+(cols.has('Email')?'':'. No email column found, so email lists will be blank'))}
+ toast(items.length+' students loaded as “'+title+'”'+(DB?', now visible to everyone ('+((Date.now()-t0)/1000).toFixed(1)+'s)':'')+(cols.has('Email')?'':'. No email column found, so email lists will be blank'))}
 function evSort(a,b){return (b[1].date||'').localeCompare(a[1].date||'')||(b[1].time||'').localeCompare(a[1].time||'')}
 const isUp=e=>!!e.roster&&e.roster!=='batch';
 function renderEv(){const every=Object.entries(S.ses).sort(evSort),nb=every.filter(([i,e])=>!isUp(e)).length,nu=every.length-nb;
