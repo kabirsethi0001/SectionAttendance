@@ -45,6 +45,7 @@ textarea{width:100%;min-height:70px;font:13px monospace;background:var(--sf);col
 </style></head>
 <body><div class="wrap">
 <h1>Attendance Portal</h1><div class="mu" id="sub"></div>
+<div style="margin:4px 0"><button class="act alt" id="diagb" style="padding:3px 10px;font-size:12px">Check connection</button></div><pre id="diag" class="mu" style="white-space:pre-wrap;margin:6px 0;font:12px/1.5 monospace" hidden></pre>
 <div class="card f" style="padding:8px 12px"><span class="mu">You are</span><input id="me" class="in" placeholder="Your name (shown as “marked by”)" style="flex:1 1 200px"></div>
 
 <div id="evView">
@@ -243,7 +244,7 @@ function fetchCounts(force){if(!DB||!DB.shallow||(!force&&Date.now()-cfT<4000))r
  (async()=>{for(const id of Object.keys(S.ses)){if(id===S.cur&&VIEW==='take')continue;try{CNT[id]=await DB.shallow('marks/'+id+'/items');if(VIEW==='events')softRender()}catch(e){}}})()}
 let LK='',LH=[];
 function paintList(v){const L=$('#list');
- if(!v.length){L.innerHTML='<p class="mu">'+(D.length?'No students match.':'Loading the student list…')+'</p>';LK='';LH=[];return}
+ if(!v.length){L.innerHTML='<p class="mu">'+(D.length?'No students match.':'Loading the student list… If this stays empty, the list never reached Firebase: open it on the device that uploaded it (it keeps retrying), or upload the sheet again.')+'</p>';LK='';LH=[];return}
  const key=v.map(d=>d.r).join('|'),hs=v.map(row);
  if(key===LK&&L.children.length===v.length){for(let i=0;i<hs.length;i++)if(hs[i]!==LH[i]){const t=document.createElement('template');t.innerHTML=hs[i];L.replaceChild(t.content.firstElementChild,L.children[i])}}
  else{L.innerHTML=hs.join('');LK=key}
@@ -328,6 +329,19 @@ function subM(){if(!DB||!S.cur||mFor===S.cur)return;if(unM)unM();const id=mFor=S
   S.ses[id].m=m;CNT[id]=Object.keys(m).length;save();if(!snap.metadata.fromCache){clearTimeout(lt);st(snap.metadata.polled?'connected, refreshing every few seconds on this network':'live: everyone’s changes appear instantly')}softRender()},
   e=>st(errMsg(e)))}
 const FB='https://attendance-section-default-rtdb.asia-southeast1.firebasedatabase.app';
+$('#diagb').onclick=async()=>{const box=$('#diag');box.hidden=false;
+ if(!FB){box.textContent='This copy of the portal is not linked to Firebase, so marks stay on this device only.';return}
+ const L=['Testing the connection to Firebase…'];box.textContent=L[0];const show=()=>box.textContent=L.join('\n');
+ L.push((navigator.onLine?'✓':'✗')+' Device is '+(navigator.onLine?'online':'offline'));show();
+ const call=async(label,suffix,m,b)=>{const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),12000),t0=Date.now();
+  try{const r=await fetch(FB+'/'+suffix,{method:m,body:b,signal:ac.signal});L.push((r.ok?'✓ ':'✗ ')+label+': '+(r.ok?'works':'HTTP '+r.status+(r.status===401||r.status===403?' (Firebase rules are blocking this)':r.status===404?' (database address not found)':''))+' ('+(Date.now()-t0)+' ms)')}
+  catch(e){L.push('✗ '+label+': '+(e.name==='AbortError'?'no reply in 12 seconds':'blocked or no internet (check Wi-Fi, VPN, ad blocker or content blocker)'))}finally{clearTimeout(tm)}show()};
+ await call('Reading events','sessions.json?shallow=true','GET');
+ await call('Reading uploaded sheets','config/rosters.json?shallow=true','GET');
+ await call('Saving data','config/ping.json','PUT',JSON.stringify({t:Date.now()}));
+ await new Promise(res=>{let done=false;const fin=ok=>{if(done)return;done=true;try{es.close()}catch(e){}L.push(ok?'✓ Live updates: working':'✗ Live updates: not delivered in 8 seconds (the portal falls back to refreshing every few seconds)');show();res()};
+  let es;try{es=new EventSource(FB+'/config/ping.json');es.addEventListener('put',()=>fin(true));setTimeout(()=>fin(false),8000)}catch(e){fin(false)}});
+ L.push('Done. Send this result if something is still failing.');show()};
 function fbDB(){const u=p=>FB+'/'+p+'.json';
  const J=async(m,p,b)=>{const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),25000);let r;
   try{r=await fetch(u(p),{method:m,body:b===undefined?undefined:JSON.stringify(b),signal:ac.signal})}catch(x){const e=new Error(x&&x.name==='AbortError'?'timed out':'no connection');e.code='unavailable';throw e}finally{clearTimeout(tm)}
