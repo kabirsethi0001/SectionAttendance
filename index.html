@@ -99,7 +99,9 @@ let S={ses:{},cur:'',custom:[]},sec='All',q='',DB=null,RO=false,ME='',STATUS='co
 const NOSES={date:'',label:'',m:{}};
 let cT,OUT={};
 const saveOut=()=>{try{localStorage.setItem('att-out',JSON.stringify(OUT))}catch(e){}};
-const pt=()=>{const n=Object.keys(OUT).length;return n?' · ⚠ '+n+' change'+(n>1?'s':'')+' not synced yet, will retry':''};
+let ROUT={},rBusy={};
+const saveRout=()=>{try{localStorage.setItem('att-rout',JSON.stringify(ROUT))}catch(e){}};
+const pt=()=>{const n=Object.keys(OUT).length,r=Object.keys(ROUT).length;return (n?' · ⚠ '+n+' change'+(n>1?'s':'')+' not synced yet, will retry':'')+(r?' · ⚠ '+r+' uploaded sheet'+(r>1?'s':'')+' waiting to reach Firebase, will retry':'')};
 const save=()=>{try{if(!DB){localStorage.setItem('att-v1',JSON.stringify(S))}else{clearTimeout(cT);cT=setTimeout(()=>{try{localStorage.setItem('att-cache',JSON.stringify({ses:S.ses,custom:S.custom,ros:S.ros||{}}))}catch(e){}},400)}}catch(e){}};
 const p2=n=>String(n).padStart(2,'0');
 const today=()=>{const d=new Date();return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())};
@@ -124,8 +126,8 @@ function commitMany(list){const id=S.cur,m=S.ses[id].m;
   catch(e){tks.forEach(([k,tk,r,v])=>{OUT[k]={id,r,val:v}});saveOut();softRender();throw e}
   finally{tks.forEach(([k,tk])=>{if(PEND[k]===tk)delete PEND[k]})}})}
 function flushOut(){if(!DB||RO)return;for(const k of Object.keys(OUT)){const o=OUT[k];if(PEND[k])continue;qw(k,async()=>{await slot();try{const ref=DB.doc('marks/'+o.id+'/items/'+o.r);if(o.val)await ref.set(Object.assign({},o.val,{by:ME,at:Date.now()}));else await ref.delete();if(OUT[k]===o){delete OUT[k];saveOut()}softRender()}finally{free()}},true)}}
-setInterval(()=>{if(Object.keys(OUT).length)flushOut()},10000);addEventListener('online',()=>flushOut());
-const putS=(id,now)=>{if(!DB)return;clearTimeout(putS.h);const go=()=>qw('ses/'+id,()=>{const s=S.ses[id];return DB.doc('sessions/'+id).set({date:s.date,label:s.label,time:s.time||'',roster:s.roster||'batch',n:s.n||0,created:s.created||Date.now()})});if(now)go();else putS.h=setTimeout(go,600)};
+setInterval(()=>{if(Object.keys(OUT).length)flushOut();retryRosters()},10000);addEventListener('online',()=>{flushOut();retryRosters()});
+const putS=(id,now)=>{if(!DB||(S.ses[id]&&S.ses[id].hold))return;clearTimeout(putS.h);const go=()=>qw('ses/'+id,()=>{const s=S.ses[id];return DB.doc('sessions/'+id).set({date:s.date,label:s.label,time:s.time||'',roster:s.roster||'batch',n:s.n||0,created:s.created||Date.now()})});if(now)go();else putS.h=setTimeout(go,600)};
 const canW=()=>{if(RO){toast('View only: ask the owner for Contributor access');return false}return true};
 const rl=d=>d.roll!==undefined?d.roll:d.r;
 const sl=x=>/^\w{1,2}$/.test(x)?'Section '+x:x;
@@ -140,7 +142,7 @@ function needRoster(rid){if(!DB||WATCH[rid])return;WATCH[rid]=1;
 function useRoster(e){const rid=e.roster||'batch';if(rid==='batch'){setRoster(BATCH);return}
  const r=ROSt()[rid];if(r){setRoster(r);return}setRoster([]);needRoster(rid)}
 function addEv(date,label,time,id,extra){id=id||('s'+Date.now()+Math.random().toString(36).slice(2,5));if(S.ses[id])return false;
- S.ses[id]=Object.assign({date,label,time:time||'',created:Date.now(),roster:'batch',n:BATCH.length,m:{}},extra||{});save();if(DB)putS(id,true);return true}
+ S.ses[id]=Object.assign({date,label,time:time||'',created:Date.now(),roster:'batch',n:BATCH.length,m:{}},extra||{});save();if(DB&&!S.ses[id].hold)putS(id,true);return true}
 function openEv(id){const e=S.ses[id];if(!e)return;S.cur=id;VIEW='take';sec='All';q='';$('#q').value='';save();useRoster(e);subM();render();window.scrollTo(0,0)}
 function goEvents(){VIEW='events';render();window.scrollTo(0,0)}
 function delEv(id){if(!canW())return;const e=S.ses[id];if(!e||!confirm('Delete “'+(e.label||'Untitled')+'” and all its attendance marks for everyone? This cannot be undone.'))return;
@@ -187,9 +189,17 @@ async function importRoster(file){
  const title=$('#ntt').value.trim()||(file.name||'Uploaded sheet').replace(/\.[^.]+$/,''),date=$('#ndt').value||today(),time=$('#ntm').value;
  const rid='r'+Date.now()+Math.random().toString(36).slice(2,5),id='s'+Date.now()+Math.random().toString(36).slice(2,5);
  ROSt()[rid]=items;
- const t0=Date.now();if(DB){toast('Saving '+items.length+' students for everyone…');try{await DB.doc('config/rosters/'+rid).set({name:file.name||'',list:items})}catch(e){delete ROSt()[rid];toast(e&&e.code==='denied'?errMsg(e):'Upload failed ('+((e&&e.message)||'network error')+'). Check your internet and the Firebase rules');return}}
- addEv(date,title,time,id,{roster:rid,n:items.length});$('#ntt').value='';$('#ntm').value='';render();
- toast(items.length+' students loaded as “'+title+'”'+(DB?', now visible to everyone ('+((Date.now()-t0)/1000).toFixed(1)+'s)':'')+(cols.has('Email')?'':'. No email column found, so email lists will be blank'))}
+ const note=cols.has('Email')?'':' No email column found, so email lists will be blank.';
+ if(!DB){addEv(date,title,time,id,{roster:rid,n:items.length});$('#ntt').value='';$('#ntm').value='';render();toast(items.length+' students loaded as “'+title+'”.'+note);return}
+ addEv(date,title,time,id,{roster:rid,n:items.length,hold:true});ROUT[rid]={id,name:file.name||'',list:items};saveRout();
+ $('#ntt').value='';$('#ntm').value='';render();toast(items.length+' students loaded. Sharing with everyone…'+note);
+ await saveRoster(rid,true)}
+async function saveRoster(rid,loud){const o=ROUT[rid];if(!o||rBusy[rid]||!DB)return;rBusy[rid]=1;const t0=Date.now();
+ try{await DB.doc('config/rosters/'+rid).set({name:o.name,list:o.list});delete ROUT[rid];saveRout();const e=S.ses[o.id];if(e){delete e.hold;putS(o.id,true)}save();render();
+  if(loud)toast('Now visible to everyone ('+((Date.now()-t0)/1000).toFixed(1)+'s)')}
+ catch(e){if(e&&e.code==='denied')st(errMsg(e));render();if(loud)toast(e&&e.code==='denied'?errMsg(e):'Could not reach Firebase ('+((e&&e.message)||'network error')+'). The sheet is saved on this device and will keep retrying')}
+ finally{delete rBusy[rid]}}
+function retryRosters(){if(!DB||RO)return;Object.keys(ROUT).forEach(rid=>saveRoster(rid,false))}
 function evSort(a,b){return (b[1].date||'').localeCompare(a[1].date||'')||(b[1].time||'').localeCompare(a[1].time||'')}
 const isUp=e=>!!e.roster&&e.roster!=='batch';
 function renderEv(){const every=Object.entries(S.ses).sort(evSort),nb=every.filter(([i,e])=>!isUp(e)).length,nu=every.length-nb;
@@ -203,7 +213,7 @@ function renderEv(){const every=Object.entries(S.ses).sort(evSort),nb=every.filt
  $('#evn').textContent=all.length+' event'+(all.length===1?'':'s');
  const td=today();
  $('#evl').innerHTML=f.length?f.map(([id,e])=>{const n=CNT[id];const nm=n===undefined?'':' · '+n+' of '+(e.n||BATCH.length)+' marked';
-  return `<div class="ev"><div class="i"><b>${esc(e.label||'Untitled')}${e.date===td?'<span class="tag">Today</span>':''}${e.roster&&e.roster!=='batch'?'<span class="tag" style="background:var(--Cb);color:var(--C)">Uploaded sheet</span>':''}</b><small>${esc(e.date)}${e.time?' · '+esc(e.time):''}${nm}</small></div><button class="act" data-open="${esc(id)}">Take attendance</button><button class="dx" data-del="${esc(id)}" title="Delete event">×</button></div>`}).join(''):'<p class="mu">'+(all.length?'No events match.':EVT==='all'?'No events yet. Create one in Live batch or Upload sheet.':EVT==='up'?'No uploaded sheets yet. Upload one above.':'No batch events yet. Create one above.')+'</p>'}
+  return `<div class="ev"><div class="i"><b>${esc(e.label||'Untitled')}${e.date===td?'<span class="tag">Today</span>':''}${e.roster&&e.roster!=='batch'?'<span class="tag" style="background:var(--Cb);color:var(--C)">Uploaded sheet</span>':''}${e.hold?'<span class="tag" style="background:var(--Lb);color:var(--L)">Sharing…</span>':''}</b><small>${esc(e.date)}${e.time?' · '+esc(e.time):''}${nm}</small></div><button class="act" data-open="${esc(id)}">Take attendance</button><button class="dx" data-del="${esc(id)}" title="Delete event">×</button></div>`}).join(''):'<p class="mu">'+(all.length?'No events match.':EVT==='all'?'No events yet. Create one in Live batch or Upload sheet.':EVT==='up'?'No uploaded sheets yet. Upload one above.':'No batch events yet. Create one above.')+'</p>'}
 $('#evtabs').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(b){EVT=b.dataset.t;try{localStorage.setItem('att-evtab',EVT)}catch(x){}eq='';$('#eq').value='';render()}});
 $('#evl').addEventListener('click',e=>{const o=e.target.closest('[data-open]'),d=e.target.closest('[data-del]');if(o)openEv(o.dataset.open);else if(d)delEv(d.dataset.del)});
 $('#eq').addEventListener('input',e=>{eq=e.target.value.trim().toLowerCase();renderEv()});
@@ -230,7 +240,7 @@ function row(d){const m=ses().m[d.r],s=m&&m.s;
  return `<div class="row"><div class="who"><b>${esc(d.n)}</b><small>${esc(rl(d))}${d.s?' · SID '+esc(d.s):''} · ${esc(sl(d.c))}${d.e?'<br>'+esc(d.e):''}${m&&m.by?'<br>marked by '+esc(m.by):''}</small></div><div class="btns">${b('P','Present')}${b('A','Absent')}${b('L','Late')}${b('E','Exempt')}${b('M','Misconduct')}${cs}</div><div class="x">${x}</div></div>`}
 let cfT=0;
 function fetchCounts(force){if(!DB||!DB.shallow||(!force&&Date.now()-cfT<4000))return;cfT=Date.now();
- Object.keys(S.ses).forEach(id=>{if(id===S.cur&&VIEW==='take')return;DB.shallow('marks/'+id+'/items').then(n=>{CNT[id]=n;if(VIEW==='events')softRender()}).catch(()=>{})})}
+ (async()=>{for(const id of Object.keys(S.ses)){if(id===S.cur&&VIEW==='take')continue;try{CNT[id]=await DB.shallow('marks/'+id+'/items');if(VIEW==='events')softRender()}catch(e){}}})()}
 let LK='',LH=[];
 function paintList(v){const L=$('#list');
  if(!v.length){L.innerHTML='<p class="mu">'+(D.length?'No students match.':'Loading the student list…')+'</p>';LK='';LH=[];return}
@@ -310,28 +320,34 @@ let srT;function softRender(){const a=document.activeElement;if(a&&a.closest&&a.
 document.addEventListener('focusout',e=>{if(dirty&&e.target.closest&&e.target.closest('#list')){dirty=false;setTimeout(render,0)}});
 function st(t){STATUS=t;$('#sub').textContent=D.length+' students · '+STATUS+pt()+(RO?' · view only':'')}
 function subM(){if(!DB||!S.cur||mFor===S.cur)return;if(unM)unM();const id=mFor=S.cur;
- clearTimeout(lt);lt=setTimeout(()=>st('can’t reach live data yet, showing last known'),10000);
+ clearTimeout(lt);lt=setTimeout(()=>st('can’t reach live data yet, showing last known. Check your internet; it keeps retrying'),15000);
  unM=DB.collection('marks/'+id+'/items').onSnapshot(snap=>{if(id!==S.cur||!S.ses[id])return;const m={};
   snap.docs.forEach(d=>{const v=d.data()||{};if(RS.has(d.id)&&OK.includes(v.s)){const o={s:v.s};['t','n','c','by'].forEach(f=>{if(str(v[f]))o[f]=str(v[f])});m[d.id]=o}});
   for(const k in OUT){const o=OUT[k];if(o.id===id){if(o.val)m[o.r]=o.val;else delete m[o.r]}}
   for(const k in PEND){const i=k.indexOf('/');if(k.slice(0,i)===id){const v=PEND[k].val,r=k.slice(i+1);if(v)m[r]=v;else delete m[r]}}
-  S.ses[id].m=m;CNT[id]=Object.keys(m).length;save();if(!snap.metadata.fromCache){clearTimeout(lt);st('live: everyone’s changes appear instantly')}softRender()},
+  S.ses[id].m=m;CNT[id]=Object.keys(m).length;save();if(!snap.metadata.fromCache){clearTimeout(lt);st(snap.metadata.polled?'connected, refreshing every few seconds on this network':'live: everyone’s changes appear instantly')}softRender()},
   e=>st(errMsg(e)))}
 const FB='https://attendance-section-default-rtdb.asia-southeast1.firebasedatabase.app';
 function fbDB(){const u=p=>FB+'/'+p+'.json';
- const J=async(m,p,b)=>{const r=await fetch(u(p),{method:m,body:b===undefined?undefined:JSON.stringify(b)});if(!r.ok){const e=new Error('http '+r.status);e.status=r.status;e.code=(r.status===401||r.status===403)?'denied':'unavailable';throw e}return r.json()};
- const watch=(p,on,err)=>{let es,cache=null;
+ const J=async(m,p,b)=>{const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),25000);let r;
+  try{r=await fetch(u(p),{method:m,body:b===undefined?undefined:JSON.stringify(b),signal:ac.signal})}catch(x){const e=new Error(x&&x.name==='AbortError'?'timed out':'no connection');e.code='unavailable';throw e}finally{clearTimeout(tm)}
+  if(!r.ok){const e=new Error('http '+r.status);e.status=r.status;e.code=(r.status===401||r.status===403)?'denied':'unavailable';throw e}return r.json()};
+ const watch=(p,on,err)=>{let es,cache=null,got=false,closed=false,pt=null,polled=false;
   const apply=(path,data)=>{if(path==='/'){cache=data;return}const g=path.split('/').filter(Boolean);if(cache===null||typeof cache!=='object')cache={};let o=cache;
    for(let i=0;i<g.length-1;i++){if(o[g[i]]==null||typeof o[g[i]]!=='object')o[g[i]]={};o=o[g[i]]}
    if(data===null)delete o[g[g.length-1]];else o[g[g.length-1]]=data};
+  const live=()=>{got=true;if(pt){clearTimeout(pt);pt=null;polled=false}};
   es=new EventSource(u(p));
-  es.addEventListener('put',ev=>{const x=JSON.parse(ev.data);apply(x.path,x.data);on(cache)});
-  es.addEventListener('patch',ev=>{const x=JSON.parse(ev.data);for(const k in x.data)apply((x.path==='/'?'':x.path)+'/'+k,x.data[k]);on(cache)});
-  const bad=()=>{es.close();err&&err({code:'denied'})};es.addEventListener('cancel',bad);es.addEventListener('auth_revoked',bad);
-  return()=>es.close()};
+  es.addEventListener('put',ev=>{live();const x=JSON.parse(ev.data);apply(x.path,x.data);on(cache,false)});
+  es.addEventListener('patch',ev=>{live();const x=JSON.parse(ev.data);for(const k in x.data)apply((x.path==='/'?'':x.path)+'/'+k,x.data[k]);on(cache,false)});
+  const bad=()=>{closed=true;es.close();err&&err({code:'denied'})};es.addEventListener('cancel',bad);es.addEventListener('auth_revoked',bad);
+  /* some networks (campus Wi-Fi, proxies) block or buffer live streams: fall back to refreshing every few seconds */
+  const tick=async()=>{if(closed||got)return;try{const d=await J('GET',p);if(closed||got)return;polled=true;cache=d;on(cache,true)}catch(e){if(e&&e.code==='denied'){closed=true;es.close();err&&err(e);return}}if(!closed&&!got)pt=setTimeout(tick,4000)};
+  setTimeout(()=>{if(!got&&!closed)tick()},5000);
+  return()=>{closed=true;es.close();if(pt)clearTimeout(pt)}};
  return{get:p=>J('GET',p),patch:(p,b)=>J('PATCH',p,b),shallow:async p=>{const r=await fetch(u(p)+'?shallow=true');if(!r.ok){const e=new Error('http '+r.status);e.status=r.status;e.code='unavailable';throw e}const o=await r.json();return o&&typeof o==='object'?Object.keys(o).length:0},
-  doc:p=>({set:d=>J('PUT',p,d),delete:()=>J('DELETE',p),onSnapshot:(n,e)=>watch(p,c=>n({exists:c!=null,data:()=>c,metadata:{fromCache:false}}),e)}),
-  collection:p=>({onSnapshot:(n,e)=>watch(p,c=>{const o=c&&typeof c==='object'?c:{},docs=Object.keys(o).map(k=>({id:k,data:()=>o[k]}));n({docs,size:docs.length,metadata:{fromCache:false}})},e)})}}
+  doc:p=>({set:d=>J('PUT',p,d),delete:()=>J('DELETE',p),onSnapshot:(n,e)=>watch(p,(c,pl)=>n({exists:c!=null,data:()=>c,metadata:{fromCache:false,polled:!!pl}}),e)}),
+  collection:p=>({onSnapshot:(n,e)=>watch(p,(c,pl)=>{const o=c&&typeof c==='object'?c:{},docs=Object.keys(o).map(k=>({id:k,data:()=>o[k]}));n({docs,size:docs.length,metadata:{fromCache:false,polled:!!pl}})},e)})}}
 async function connect(){
  let db=null,user=null;try{if(window.claude){db=await claude.use('db');user=await claude.use('user')}}catch(e){}
  if(!db&&FB)db=fbDB();
@@ -344,8 +360,9 @@ async function connect(){
   STATUS='saved in this browser only, so download the Excel when you finish';S.cur='';render();return}
  try{const c=JSON.parse(localStorage.getItem('att-cache')||'null');if(c){S.ses=c.ses||{};S.custom=c.custom||[];S.ros=c.ros||{}}}catch(e){}
  try{OUT=JSON.parse(localStorage.getItem('att-out')||'{}')||{}}catch(e){OUT={}}
+ try{ROUT=JSON.parse(localStorage.getItem('att-rout')||'{}')||{}}catch(e){ROUT={}}
  DB=db;st('connecting…');render();
- if(!RO){DB.doc('config/ping').set({t:Date.now()}).then(()=>{setTimeout(()=>{Object.keys(S.ses).filter(id=>!S.ses[id].sync).forEach(id=>putS(id,true));flushOut()},800)}).catch(e=>{st(errMsg(e));toast(errMsg(e))})}
+ if(!RO){DB.doc('config/ping').set({t:Date.now()}).then(()=>{setTimeout(()=>{Object.keys(S.ses).filter(id=>!S.ses[id].sync&&!S.ses[id].hold).forEach(id=>putS(id,true));flushOut();retryRosters()},800)}).catch(e=>{st(errMsg(e));toast(errMsg(e))})}
  DB.doc('config/custom').onSnapshot(s=>{const l=s.exists?(s.data()||{}).list:[];S.custom=Array.isArray(l)?l.filter(x=>typeof x==='string'&&x).slice(0,40):[];softRender()},()=>{});
  DB.collection('sessions').onSnapshot(snap=>{const ae=document.activeElement;
   const seen=new Set();
@@ -354,6 +371,7 @@ async function connect(){
    else{o.sync=1;if(!(ae===$('#ttl')&&d.id===S.cur)){o.date=str(v.date)||o.date;o.label=str(v.label);o.time=str(v.time);o.roster=str(v.roster)||'batch';o.n=+v.n||o.n||0;o.created=+v.created||o.created}}});
   if(!snap.metadata.fromCache)Object.keys(S.ses).forEach(id=>{if(!seen.has(id)&&S.ses[id].sync){delete S.ses[id];if(S.cur===id){S.cur='';VIEW='events'}}});
   if(!snap.metadata.fromCache&&!snap.size)st('no events yet: add one or upload a sheet');
+  if(!snap.metadata.fromCache&&(STATUS==='connecting…'||STATUS.indexOf('can’t')===0))st(snap.metadata.polled?'connected, refreshing every few seconds on this network':'live: everyone’s changes appear instantly');
   subM();softRender()},e=>st(errMsg(e)));
  setInterval(()=>{if(VIEW==='events')fetchCounts()},15000)}
 render();connect();
