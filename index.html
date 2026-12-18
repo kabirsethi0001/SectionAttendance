@@ -97,7 +97,10 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 let EVT='all';try{EVT=localStorage.getItem('att-evtab')||'all'}catch(e){}
 let S={ses:{},cur:'',custom:[]},sec='All',q='',DB=null,RO=false,ME='',STATUS='connecting…',VIEW='events',eq='',CNT={};
 const NOSES={date:'',label:'',m:{}};
-const save=()=>{if(DB)return;try{localStorage.setItem('att-v1',JSON.stringify(S))}catch(e){}};
+let cT,OUT={};
+const saveOut=()=>{try{localStorage.setItem('att-out',JSON.stringify(OUT))}catch(e){}};
+const pt=()=>{const n=Object.keys(OUT).length;return n?' · ⚠ '+n+' change'+(n>1?'s':'')+' not synced yet, will retry':''};
+const save=()=>{try{if(!DB){localStorage.setItem('att-v1',JSON.stringify(S))}else{clearTimeout(cT);cT=setTimeout(()=>{try{localStorage.setItem('att-cache',JSON.stringify({ses:S.ses,custom:S.custom,ros:S.ros||{}}))}catch(e){}},400)}}catch(e){}};
 const p2=n=>String(n).padStart(2,'0');
 const today=()=>{const d=new Date();return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())};
 const nowT=()=>new Date().toTimeString().slice(0,8);
@@ -108,11 +111,20 @@ const wr=()=>{if(RO){toast('View only: ask the owner for Contributor access to m
 const Q={},PEND={},WQ=[];let act=0;
 const slot=async()=>{if(act>=5)await new Promise(r=>WQ.push(r));act++};
 const free=()=>{act--;const n=WQ.shift();if(n)n()};
-const errMsg=e=>e&&e.code==='denied'?'Firebase rules are blocking access: open Realtime Database → Rules and allow read/write':'live updates stopped ('+((e&&e.code)||'error')+')';
-const qw=(k,f)=>{Q[k]=(Q[k]||Promise.resolve()).then(f).catch(e=>{if(e&&e.code==='denied')st(errMsg(e));toast(e&&e.code==='denied'?errMsg(e):'Not saved: '+((e&&e.code)||'error'));if(e&&e.code==='invalid_argument'){RO=true;document.body.classList.add('ro')}})};
+const errMsg=e=>e&&e.code==='denied'?'Firebase is refusing access (HTTP '+(e.status||'?')+'): in Realtime Database → Rules publish read/write rules for sessions, marks, config, rosters, then reload':'live updates stopped ('+((e&&e.code)||'error')+')';
+const qw=(k,f,quiet)=>{Q[k]=(Q[k]||Promise.resolve()).then(f).catch(e=>{if(e&&e.code==='denied')st(errMsg(e));if(!quiet)toast(e&&e.code==='denied'?errMsg(e):'Not saved to the server yet: it is kept on this device and will retry');if(e&&e.code==='invalid_argument'){RO=true;document.body.classList.add('ro')}})};
 function commit(r,val){const id=S.cur,m=S.ses[id].m;if(val)m[r]=val;else delete m[r];save();if(!DB)return;
  const k=id+'/'+r,tk={val};PEND[k]=tk;
- qw(k,async()=>{await slot();try{const v=PEND[k].val,ref=DB.doc('marks/'+id+'/items/'+r);if(v)await ref.set(Object.assign({},v,{by:ME,at:Date.now()}));else await ref.delete()}finally{free();if(PEND[k]===tk)delete PEND[k]}})}
+ qw(k,async()=>{await slot();try{const v=PEND[k].val,ref=DB.doc('marks/'+id+'/items/'+r);if(v)await ref.set(Object.assign({},v,{by:ME,at:Date.now()}));else await ref.delete();delete OUT[k];saveOut()}catch(e){OUT[k]={id,r,val:PEND[k]?PEND[k].val:val};saveOut();softRender();throw e}finally{free();if(PEND[k]===tk)delete PEND[k]}})}
+function commitMany(list){const id=S.cur,m=S.ses[id].m;
+ if(!DB||!DB.patch){list.forEach(([r,v])=>commit(r,v));return}
+ list.forEach(([r,v])=>{if(v)m[r]=v;else delete m[r]});save();
+ const tks=list.map(([r,v])=>{const k=id+'/'+r,tk={val:v};PEND[k]=tk;return[k,tk,r,v]});
+ qw('bulk/'+id+'/'+Date.now(),async()=>{try{const body={},at=Date.now();list.forEach(([r,v])=>{body[r]=v?Object.assign({},v,{by:ME,at}):null});await DB.patch('marks/'+id+'/items',body);tks.forEach(([k])=>{delete OUT[k]});saveOut()}
+  catch(e){tks.forEach(([k,tk,r,v])=>{OUT[k]={id,r,val:v}});saveOut();softRender();throw e}
+  finally{tks.forEach(([k,tk])=>{if(PEND[k]===tk)delete PEND[k]})}})}
+function flushOut(){if(!DB||RO)return;for(const k of Object.keys(OUT)){const o=OUT[k];if(PEND[k])continue;qw(k,async()=>{await slot();try{const ref=DB.doc('marks/'+o.id+'/items/'+o.r);if(o.val)await ref.set(Object.assign({},o.val,{by:ME,at:Date.now()}));else await ref.delete();if(OUT[k]===o){delete OUT[k];saveOut()}softRender()}finally{free()}},true)}}
+setInterval(()=>{if(Object.keys(OUT).length)flushOut()},10000);addEventListener('online',()=>flushOut());
 const putS=(id,now)=>{if(!DB)return;clearTimeout(putS.h);const go=()=>qw('ses/'+id,()=>{const s=S.ses[id];return DB.doc('sessions/'+id).set({date:s.date,label:s.label,time:s.time||'',roster:s.roster||'batch',n:s.n||0,created:s.created||Date.now()})});if(now)go();else putS.h=setTimeout(go,600)};
 const canW=()=>{if(RO){toast('View only: ask the owner for Contributor access');return false}return true};
 const rl=d=>d.roll!==undefined?d.roll:d.r;
@@ -120,9 +132,11 @@ const sl=x=>/^\w{1,2}$/.test(x)?'Section '+x:x;
 const ROSt=()=>S.ros||(S.ros={}),WATCH={};
 function setRoster(l){D=l;SECS=[...new Set(l.map(x=>x.c))];RS=new Set(l.map(x=>x.r))}
 function needRoster(rid){if(!DB||WATCH[rid])return;WATCH[rid]=1;
- DB.doc('rosters/'+rid).onSnapshot(sn=>{if(!sn.exists)return;const v=sn.data()||{};let l=v.list;l=Array.isArray(l)?l:Object.values(l||{});
-  l=l.filter(Boolean).map(x=>({r:str(x.r),roll:str(x.roll),s:str(x.s),n:str(x.n),e:str(x.e),c:str(x.c)||'Main'}));ROSt()[rid]=l;
-  const c=S.ses[S.cur];if(VIEW==='take'&&c&&(c.roster||'batch')===rid){setRoster(l);softRender()}},()=>{})}
+ const apply=v=>{let l=v&&v.list;l=Array.isArray(l)?l:Object.values(l||{});
+  l=l.filter(Boolean).map(x=>({r:str(x.r),roll:str(x.roll),s:str(x.s),n:str(x.n),e:str(x.e),c:str(x.c)||'Main'}));ROSt()[rid]=l;save();
+  const c=S.ses[S.cur];if(VIEW==='take'&&c&&(c.roster||'batch')===rid){setRoster(l);softRender()}};
+ if(DB.get){const go=n=>DB.get('config/rosters/'+rid).then(v=>{if(v)apply(v);else if(n<20)setTimeout(()=>go(n+1),3000)}).catch(()=>{if(n<20)setTimeout(()=>go(n+1),4000)});go(0);return}
+ DB.doc('config/rosters/'+rid).onSnapshot(sn=>{if(sn.exists)apply(sn.data()||{})},()=>{})}
 function useRoster(e){const rid=e.roster||'batch';if(rid==='batch'){setRoster(BATCH);return}
  const r=ROSt()[rid];if(r){setRoster(r);return}setRoster([]);needRoster(rid)}
 function addEv(date,label,time,id,extra){id=id||('s'+Date.now()+Math.random().toString(36).slice(2,5));if(S.ses[id])return false;
@@ -131,7 +145,7 @@ function openEv(id){const e=S.ses[id];if(!e)return;S.cur=id;VIEW='take';sec='All
 function goEvents(){VIEW='events';render();window.scrollTo(0,0)}
 function delEv(id){if(!canW())return;const e=S.ses[id];if(!e||!confirm('Delete “'+(e.label||'Untitled')+'” and all its attendance marks for everyone? This cannot be undone.'))return;
  const rid=e.roster||'batch';delete S.ses[id];if(S.cur===id){S.cur='';VIEW='events'}save();render();
- if(DB)qw('del/'+id,async()=>{await DB.doc('sessions/'+id).delete();await DB.doc('marks/'+id).delete();if(rid!=='batch')await DB.doc('rosters/'+rid).delete()})}
+ if(DB)qw('del/'+id,async()=>{await DB.doc('sessions/'+id).delete();await DB.doc('marks/'+id).delete();if(rid!=='batch')await DB.doc('config/rosters/'+rid).delete()})}
 const hh=t=>{let h=5381;for(const c of t)h=((h<<5)+h+c.charCodeAt(0))|0;return Math.abs(h).toString(36)};
 const ymd=d=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate());
 function pDate(v){if(v==null||v==='')return '';
@@ -170,7 +184,7 @@ async function importRoster(file){
  const title=$('#ntt').value.trim()||(file.name||'Uploaded sheet').replace(/\.[^.]+$/,''),date=$('#ndt').value||today(),time=$('#ntm').value;
  const rid='r'+Date.now()+Math.random().toString(36).slice(2,5),id='s'+Date.now()+Math.random().toString(36).slice(2,5);
  ROSt()[rid]=items;
- if(DB){toast('Uploading '+items.length+' students for everyone…');try{await DB.doc('rosters/'+rid).set({name:file.name||'',list:items})}catch(e){delete ROSt()[rid];toast(e&&e.code==='denied'?errMsg(e):'Upload failed, please try again');return}}
+ if(DB){toast('Uploading '+items.length+' students for everyone…');try{await DB.doc('config/rosters/'+rid).set({name:file.name||'',list:items})}catch(e){delete ROSt()[rid];toast(e&&e.code==='denied'?errMsg(e):'Upload failed ('+((e&&e.message)||'network error')+'). Check your internet and the Firebase rules');return}}
  addEv(date,title,time,id,{roster:rid,n:items.length});$('#ntt').value='';$('#ntm').value='';render();
  toast(items.length+' students loaded as “'+title+'”'+(DB?', now visible to everyone':'')+(cols.has('Email')?'':'. No email column found, so email lists will be blank'))}
 function evSort(a,b){return (b[1].date||'').localeCompare(a[1].date||'')||(b[1].time||'').localeCompare(a[1].time||'')}
@@ -211,18 +225,28 @@ function row(d){const m=ses().m[d.r],s=m&&m.s;
  if(s==='E'||s==='C'||s==='M')x=`<input class="in" placeholder="${s==='M'?'Misconduct details':'Reason / note'}" value="${esc(m.n||'')}" data-r="${d.r}" data-f="n">`;
  const cs=S.custom.length?`<select class="in${s==='C'?' on':''}" data-r="${d.r}" data-f="c"><option value="">Custom…</option>${S.custom.map(c=>`<option${m&&m.c===c?' selected':''}>${esc(c)}</option>`).join('')}</select>`:'';
  return `<div class="row"><div class="who"><b>${esc(d.n)}</b><small>${esc(rl(d))}${d.s?' · SID '+esc(d.s):''} · ${esc(sl(d.c))}${d.e?'<br>'+esc(d.e):''}${m&&m.by?'<br>marked by '+esc(m.by):''}</small></div><div class="btns">${b('P','Present')}${b('A','Absent')}${b('L','Late')}${b('E','Exempt')}${b('M','Misconduct')}${cs}</div><div class="x">${x}</div></div>`}
+let cfT=0;
+function fetchCounts(force){if(!DB||!DB.shallow||(!force&&Date.now()-cfT<4000))return;cfT=Date.now();
+ Object.keys(S.ses).forEach(id=>{if(id===S.cur&&VIEW==='take')return;DB.shallow('marks/'+id+'/items').then(n=>{CNT[id]=n;if(VIEW==='events')softRender()}).catch(()=>{})})}
+let LK='',LH=[];
+function paintList(v){const L=$('#list');
+ if(!v.length){L.innerHTML='<p class="mu">'+(D.length?'No students match.':'Loading the student list…')+'</p>';LK='';LH=[];return}
+ const key=v.map(d=>d.r).join('|'),hs=v.map(row);
+ if(key===LK&&L.children.length===v.length){for(let i=0;i<hs.length;i++)if(hs[i]!==LH[i]){const t=document.createElement('template');t.innerHTML=hs[i];L.replaceChild(t.content.firstElementChild,L.children[i])}}
+ else{L.innerHTML=hs.join('');LK=key}
+ LH=hs}
 function render(){
  $('#evView').style.display=VIEW==='events'?'':'none';$('#takeView').style.display=VIEW==='take'?'':'none';
- if(VIEW==='events'){renderEv();$('#sub').textContent='Shared events · '+STATUS+(RO?' · view only':'');return}
+ if(VIEW==='events'){renderEv();fetchCounts();$('#sub').textContent='Shared events · '+STATUS+pt()+(RO?' · view only':'');return}
  const sc=inSec(),m=ses().m,cnt=k=>sc.filter(d=>m[d.r]&&m[d.r].s===k).length;
  $('#tabs').innerHTML=(SECS.length>1?['All',...SECS]:['All']).map(x=>`<button class="tab${x===sec?' on':''}" data-s="${esc(x)}">${x==='All'?'All':(x.length<=2?'Sec '+x:esc(x))} <small>${x==='All'?D.length:D.filter(d=>d.c===x).length}</small></button>`).join('');
  $('#stats').innerHTML=[['P','Present'],['A','Absent'],['L','Late'],['E','Exempt'],['M','Misconduct'],['C','Custom']].map(([k,t])=>`<span class="st ${k}"><b>${cnt(k)}</b> ${t}</span>`).join('')+`<span class="st"><b>${sc.filter(d=>!m[d.r]).length}</b> Not marked</span>`;
- const v=view();$('#list').innerHTML=v.length?v.map(row).join(''):'<p class="mu">'+(D.length?'No students match.':'Loading the student list…')+'</p>';
+ paintList(view());
  selOpts();const ae=document.activeElement;if(ae!==$('#date'))$('#date').value=ses().date;if(ae!==$('#ttl'))$('#ttl').value=ses().label;
  $('#chips').innerHTML=S.custom.map((c,i)=>`<span class="chip">${esc(c)} <a data-i="${i}">×</a></span>`).join('');
  $('#sc').textContent=sec==='All'?'all sections':sl(sec);
  $('#cdl').innerHTML=customLabels().map((c,i)=>`<button class="act alt" data-cd="${i}">${esc(c)} sheet</button><button class="act alt" data-cm="${i}">${esc(c)} emails</button>`).join('');
- $('#sub').textContent=D.length+' students · '+STATUS+(RO?' · view only':'');
+ $('#sub').textContent=D.length+' students · '+STATUS+pt()+(RO?' · view only':'');
 }
 $('#list').addEventListener('click',e=>{const b=e.target.closest('button[data-k]');if(b)setM(b.dataset.r,b.dataset.k)});
 $('#list').addEventListener('change',e=>{const t=e.target,r=t.dataset.r,f=t.dataset.f;if(!f||!wr())return;
@@ -238,7 +262,7 @@ $('#open').onclick=goEvents;
 $('#open2').onclick=()=>{if(!canW())return;const id='s'+Date.now()+Math.random().toString(36).slice(2,5);addEv(today(),'',' ',id);S.ses[id].time='';openEv(id);$('#ttl').focus()};
 $('#cadd').onclick=()=>{const v=$('#cin').value.trim();if(v&&!S.custom.includes(v)&&wr()){S.custom.push(v);save();putC();$('#cin').value='';render()}};
 $('#chips').addEventListener('click',e=>{const a=e.target.closest('a[data-i]');if(a&&wr()){S.custom.splice(+a.dataset.i,1);save();putC();render()}});
-const fillU=(s,t)=>{if(!wr())return;const m=ses().m,todo=inSec().filter(d=>!m[d.r]);if(!todo.length){toast('Nothing to fill');return}todo.forEach(d=>commit(d.r,{s}));render();toast(todo.length+' students set to '+t)};
+const fillU=(s,t)=>{if(!wr())return;const m=ses().m,todo=inSec().filter(d=>!m[d.r]);if(!todo.length){toast('Nothing to fill');return}commitMany(todo.map(d=>[d.r,{s}]));render();toast(todo.length+' students set to '+t)};
 $('#allp').onclick=()=>fillU('P','Present');
 $('#alla').onclick=()=>fillU('A','Absent');
 /* exports */
@@ -279,19 +303,20 @@ $('#mall').onclick=()=>copyM(view(),'listed');
 const putC=()=>{if(DB)qw('cfg',()=>DB.doc('config/custom').set({list:S.custom}))};
 let unM=null,mFor='',lt=0,dirty=false;
 let RS=new Set(D.map(d=>d.r));const OK=['P','A','L','E','M','C'];
-function softRender(){const a=document.activeElement;if(a&&a.closest&&a.closest('#list')&&/INPUT|SELECT/.test(a.tagName)){dirty=true;return}render()}
+let srT;function softRender(){const a=document.activeElement;if(a&&a.closest&&a.closest('#list')&&/INPUT|SELECT/.test(a.tagName)){dirty=true;return}clearTimeout(srT);srT=setTimeout(render,60)}
 document.addEventListener('focusout',e=>{if(dirty&&e.target.closest&&e.target.closest('#list')){dirty=false;setTimeout(render,0)}});
-function st(t){STATUS=t;$('#sub').textContent=D.length+' students · '+STATUS+(RO?' · view only':'')}
+function st(t){STATUS=t;$('#sub').textContent=D.length+' students · '+STATUS+pt()+(RO?' · view only':'')}
 function subM(){if(!DB||!S.cur||mFor===S.cur)return;if(unM)unM();const id=mFor=S.cur;
  clearTimeout(lt);lt=setTimeout(()=>st('can’t reach live data yet, showing last known'),10000);
  unM=DB.collection('marks/'+id+'/items').onSnapshot(snap=>{if(id!==S.cur||!S.ses[id])return;const m={};
   snap.docs.forEach(d=>{const v=d.data()||{};if(RS.has(d.id)&&OK.includes(v.s)){const o={s:v.s};['t','n','c','by'].forEach(f=>{if(str(v[f]))o[f]=str(v[f])});m[d.id]=o}});
+  for(const k in OUT){const o=OUT[k];if(o.id===id){if(o.val)m[o.r]=o.val;else delete m[o.r]}}
   for(const k in PEND){const i=k.indexOf('/');if(k.slice(0,i)===id){const v=PEND[k].val,r=k.slice(i+1);if(v)m[r]=v;else delete m[r]}}
-  S.ses[id].m=m;CNT[id]=Object.keys(m).length;if(!snap.metadata.fromCache){clearTimeout(lt);st('live: everyone’s changes appear instantly')}softRender()},
+  S.ses[id].m=m;CNT[id]=Object.keys(m).length;save();if(!snap.metadata.fromCache){clearTimeout(lt);st('live: everyone’s changes appear instantly')}softRender()},
   e=>st(errMsg(e)))}
 const FB='https://attendance-section-default-rtdb.asia-southeast1.firebasedatabase.app';
 function fbDB(){const u=p=>FB+'/'+p+'.json';
- const J=async(m,p,b)=>{const r=await fetch(u(p),{method:m,body:b===undefined?undefined:JSON.stringify(b)});if(!r.ok){const e=new Error('http '+r.status);e.code=(r.status===401||r.status===403)?'denied':'unavailable';throw e}return r.json()};
+ const J=async(m,p,b)=>{const r=await fetch(u(p),{method:m,body:b===undefined?undefined:JSON.stringify(b)});if(!r.ok){const e=new Error('http '+r.status);e.status=r.status;e.code=(r.status===401||r.status===403)?'denied':'unavailable';throw e}return r.json()};
  const watch=(p,on,err)=>{let es,cache=null;
   const apply=(path,data)=>{if(path==='/'){cache=data;return}const g=path.split('/').filter(Boolean);if(cache===null||typeof cache!=='object')cache={};let o=cache;
    for(let i=0;i<g.length-1;i++){if(o[g[i]]==null||typeof o[g[i]]!=='object')o[g[i]]={};o=o[g[i]]}
@@ -301,7 +326,8 @@ function fbDB(){const u=p=>FB+'/'+p+'.json';
   es.addEventListener('patch',ev=>{const x=JSON.parse(ev.data);for(const k in x.data)apply((x.path==='/'?'':x.path)+'/'+k,x.data[k]);on(cache)});
   const bad=()=>{es.close();err&&err({code:'denied'})};es.addEventListener('cancel',bad);es.addEventListener('auth_revoked',bad);
   return()=>es.close()};
- return{doc:p=>({set:d=>J('PUT',p,d),delete:()=>J('DELETE',p),onSnapshot:(n,e)=>watch(p,c=>n({exists:c!=null,data:()=>c,metadata:{fromCache:false}}),e)}),
+ return{get:p=>J('GET',p),patch:(p,b)=>J('PATCH',p,b),shallow:async p=>{const r=await fetch(u(p)+'?shallow=true');if(!r.ok){const e=new Error('http '+r.status);e.status=r.status;e.code='unavailable';throw e}const o=await r.json();return o&&typeof o==='object'?Object.keys(o).length:0},
+  doc:p=>({set:d=>J('PUT',p,d),delete:()=>J('DELETE',p),onSnapshot:(n,e)=>watch(p,c=>n({exists:c!=null,data:()=>c,metadata:{fromCache:false}}),e)}),
   collection:p=>({onSnapshot:(n,e)=>watch(p,c=>{const o=c&&typeof c==='object'?c:{},docs=Object.keys(o).map(k=>({id:k,data:()=>o[k]}));n({docs,size:docs.length,metadata:{fromCache:false}})},e)})}}
 async function connect(){
  let db=null,user=null;try{if(window.claude){db=await claude.use('db');user=await claude.use('user')}}catch(e){}
@@ -313,7 +339,10 @@ async function connect(){
  document.body.classList.toggle('ro',RO);
  if(!db){try{const j=localStorage.getItem('att-v1');if(j)S=Object.assign(S,JSON.parse(j))}catch(e){}
   STATUS='saved in this browser only, so download the Excel when you finish';S.cur='';render();return}
+ try{const c=JSON.parse(localStorage.getItem('att-cache')||'null');if(c){S.ses=c.ses||{};S.custom=c.custom||[];S.ros=c.ros||{}}}catch(e){}
+ try{OUT=JSON.parse(localStorage.getItem('att-out')||'{}')||{}}catch(e){OUT={}}
  DB=db;st('connecting…');render();
+ if(!RO){DB.doc('config/ping').set({t:Date.now()}).then(()=>{setTimeout(()=>{Object.keys(S.ses).filter(id=>!S.ses[id].sync).forEach(id=>putS(id,true));flushOut()},800)}).catch(e=>{st(errMsg(e));toast(errMsg(e))})}
  DB.doc('config/custom').onSnapshot(s=>{const l=s.exists?(s.data()||{}).list:[];S.custom=Array.isArray(l)?l.filter(x=>typeof x==='string'&&x).slice(0,40):[];softRender()},()=>{});
  DB.collection('sessions').onSnapshot(snap=>{const ae=document.activeElement;
   const seen=new Set();
@@ -323,6 +352,6 @@ async function connect(){
   if(!snap.metadata.fromCache)Object.keys(S.ses).forEach(id=>{if(!seen.has(id)&&S.ses[id].sync){delete S.ses[id];if(S.cur===id){S.cur='';VIEW='events'}}});
   if(!snap.metadata.fromCache&&!snap.size)st('no events yet: add one or upload a sheet');
   subM();softRender()},e=>st(errMsg(e)));
- try{DB.collection('marks').onSnapshot(snap=>{const c={};snap.docs.forEach(d=>{const it=(d.data()||{}).items;c[d.id]=it&&typeof it==='object'?Object.keys(it).length:0});CNT=c;softRender()},()=>{})}catch(e){}}
+ setInterval(()=>{if(VIEW==='events')fetchCounts()},15000)}
 render();connect();
 </script></body></html>
